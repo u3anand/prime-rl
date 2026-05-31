@@ -51,6 +51,7 @@ from prime_rl.orchestrator.vf_utils import (
     save_rollouts,
 )
 from prime_rl.trainer.model import setup_tokenizer
+from prime_rl.utils.b1_telemetry import compute_batch_staleness, get_telemetry_logger
 from prime_rl.utils.client import (
     init_nccl_broadcast,
     setup_inference_pool,
@@ -165,6 +166,12 @@ async def orchestrate(config: OrchestratorConfig):
         tokenizer=tokenizer,
         run_config=config,
         keep_full_history=config.bench,
+    )
+
+    # B1 telemetry (Q1/Q5/Q6 episode tags, Q2 queue depth). No-op unless enabled.
+    b1_emit = config.telemetry.emit_episode or config.telemetry.emit_queue_depth
+    b1_telemetry = get_telemetry_logger(
+        (config.telemetry.run_dir or str(config.output_dir)) if b1_emit else None
     )
 
     # Read run_id AFTER setup_monitor so that newly registered runs are captured
@@ -725,6 +732,28 @@ async def orchestrate(config: OrchestratorConfig):
         # Log metrics to monitor(s)
         monitor.log(to_log, step=progress.step)
 
+        # B1: per-episode + queue-depth telemetry (Q1/Q5/Q6, Q2). ckpt_step is the policy
+        # version the batch was generated under; staleness = current step − that version.
+        if config.telemetry.emit_episode:
+            staleness = compute_batch_staleness(progress.step, [ckpt_step] * len(train_rollouts))
+            for rollout, stale in zip(train_rollouts, staleness):
+                b1_telemetry.episode(
+                    episode_id=rollout["example_id"],
+                    env_name=rollout["env_name"],
+                    policy_version_start=ckpt_step,
+                    staleness_at_consume=stale,
+                    reward=rollout["reward"],
+                    num_tokens=get_seq_len(rollout),
+                    is_filtered=rollout["is_filtered"],
+                    is_truncated=rollout["is_truncated"],
+                )
+        if config.telemetry.emit_queue_depth:
+            b1_telemetry.system(
+                step_id=progress.step,
+                sandbox_queue_depth=len(buffer.rollout_buffer),
+                n_active_sandboxes=len(scheduler.inflight_requests),
+            )
+
         # Log samples to monitor(s) if enabled.
         monitor.log_samples(train_rollouts, step=progress.step)
 
@@ -837,6 +866,7 @@ async def orchestrate(config: OrchestratorConfig):
 
     if usage_reporter:
         usage_reporter.close()
+    b1_telemetry.close()
 
     logger.success("Orchestrator finished.")
 
