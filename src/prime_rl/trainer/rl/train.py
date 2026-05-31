@@ -63,6 +63,7 @@ from prime_rl.trainer.models.layers.lora import set_lora_num_tokens
 from prime_rl.utils.heartbeat import Heartbeat
 from prime_rl.utils.metrics_server import HealthServer, MetricsServer, RunStats
 from prime_rl.utils.monitor import setup_monitor
+from prime_rl.utils.b1_telemetry import attribute_time_by_bytes, get_telemetry_logger, split_state_dict_bytes
 from prime_rl.utils.config import cli
 from prime_rl.utils.process import set_proc_title
 from prime_rl.utils.utils import clean_exit, resolve_latest_ckpt_step, to_col_format
@@ -87,6 +88,13 @@ def train(config: TrainerConfig):
     # Setup the monitor
     logger.info(f"Initializing monitor ({config.wandb})")
     monitor = setup_monitor(config.wandb, output_dir=config.output_dir, run_config=config)
+
+    # B1 telemetry (Q3 C_train, Q4 broadcast split). Master-only; no-op unless enabled.
+    b1_emit_step = config.telemetry.emit_step_timing or config.telemetry.emit_broadcast_split
+    b1_telemetry = get_telemetry_logger(
+        (config.telemetry.run_dir or str(config.output_dir)) if world.is_master and b1_emit_step else None
+    )
+    b1_broadcast_bytes: dict[str, int] | None = None  # static across steps; computed once
 
     # Setup heartbeat (only on rank 0)
     heart = None
@@ -636,6 +644,27 @@ def train(config: TrainerConfig):
         }
         monitor.log(time_metrics, step=progress.step)
 
+        # B1: per-step telemetry (Q3 t_train, Q4 broadcast split). Master-only via b1_telemetry.
+        if world.is_master and b1_emit_step:
+            broadcast = None
+            if config.telemetry.emit_broadcast_split and broadcast_weights_time:
+                if b1_broadcast_bytes is None:  # param byte split is static; compute once
+                    b1_broadcast_bytes = split_state_dict_bytes(model.state_dict().items())
+                timing = attribute_time_by_bytes(broadcast_weights_time, b1_broadcast_bytes)
+                broadcast = {
+                    "router_bytes": b1_broadcast_bytes["router_bytes"],
+                    "router_s": timing["router_s"],
+                    "expert_bytes": b1_broadcast_bytes["expert_bytes"],
+                    "expert_s": timing["expert_s"],
+                }
+            b1_telemetry.step(
+                step_id=progress.step,
+                t_train=forward_backward_time if config.telemetry.emit_step_timing else None,
+                broadcast=broadcast,
+                mfu=mfu,
+                tokens=int(num_tokens),
+            )
+
         # Log disk metrics
         disk_metrics = get_ckpt_disk_metrics(config.output_dir)
         disk_metrics["step"] = progress.step
@@ -697,6 +726,7 @@ def train(config: TrainerConfig):
         logger.info(f"Saved trace to {trace_file}")
 
     token_exporter.close()
+    b1_telemetry.close()
 
     # Write final checkpoint (only for single-run mode; multi-run checkpoints are managed by MultiCheckpointManager)
     if config.max_concurrent_runs == 1 and ckpt_manager is not None:

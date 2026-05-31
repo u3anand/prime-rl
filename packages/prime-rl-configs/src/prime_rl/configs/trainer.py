@@ -499,6 +499,19 @@ class TrainerExperimentalConfig(BaseConfig):
     """Opt-in per-token JSONL export for rollout debugging. When enabled, writes token ids and aligned trainer metrics after each forward pass."""
 
 
+class TrainerTelemetryConfig(BaseConfig):
+    """B1 trainer telemetry emission (Q3 C_train, Q4 broadcast split). See code/b1/TRACK_A.md."""
+
+    run_dir: str | None = None
+    """Directory for the b1tel JSONL streams. If None, falls back to ``output_dir``."""
+
+    emit_step_timing: bool = False
+    """Emit per-step t_train (forward+backward+optimizer) to the step stream (Q3)."""
+
+    emit_broadcast_split: bool = False
+    """Split weight-broadcast bytes/time into router vs expert params and emit (Q4)."""
+
+
 class TrainerConfig(BaseConfig):
     model: ModelConfig = ModelConfig()
 
@@ -563,6 +576,9 @@ class TrainerConfig(BaseConfig):
     """Maximum number of concurrent runs to allow. If 1, only one run may run at a time."""
 
     experimental: TrainerExperimentalConfig = TrainerExperimentalConfig()
+
+    telemetry: TrainerTelemetryConfig = TrainerTelemetryConfig()
+    """B1 telemetry emission (Q3/Q4). Off by default; the B1 run configs enable it."""
 
     @model_validator(mode="after")
     def deepep_disables_grad_clipping(self):

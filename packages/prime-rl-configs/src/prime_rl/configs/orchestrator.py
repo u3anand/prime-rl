@@ -524,6 +524,19 @@ class RolloutModelConfig(BaseConfig):
     client: ClientConfig = ClientConfig()
 
 
+class OrchestratorTelemetryConfig(BaseConfig):
+    """B1 orchestrator telemetry emission (Q1/Q5/Q6 episode tags, Q2 queue depth)."""
+
+    run_dir: str | None = None
+    """Directory for the b1tel JSONL streams. If None, falls back to ``output_dir``."""
+
+    emit_episode: bool = False
+    """Emit per-episode records: t_start/t_end + policy_version + replica_id (Q1/Q5/Q6)."""
+
+    emit_queue_depth: bool = False
+    """Emit rollout-buffer queue depth and per-batch staleness (Q2/Q5)."""
+
+
 class OrchestratorConfig(BaseConfig):
     training_mode: Literal["rl", "opd", "sft"] = "rl"
     """Training mode. ``rl``: student generates rollouts, no teacher. ``opd``: student generates rollouts, teacher computes logprobs (teacher_tau > 0). ``sft``: teacher generates rollouts, student inference pool used for evals and weight sync."""
@@ -599,6 +612,9 @@ class OrchestratorConfig(BaseConfig):
 
     output_dir: Path = Path("outputs/run_default")
     """Directory to write outputs to — checkpoints, weights, rollouts, and logs are written as subdirectories. Should be a persistent directory with enough disk space and unique per experiment running on a single node."""
+
+    telemetry: OrchestratorTelemetryConfig = OrchestratorTelemetryConfig()
+    """B1 telemetry emission (Q1/Q2/Q5/Q6). Off by default; the B1 run configs enable it."""
 
     tasks_per_minute: int | None = Field(None, ge=1)
     """Rate limit per environment worker, in tasks per minute. Recommended for sandbox-backed environments to prevent sandbox-not-ready errors during autoscaling. With multiple workers, the effective total rate is ``workers × this value``. None disables rate limiting."""
